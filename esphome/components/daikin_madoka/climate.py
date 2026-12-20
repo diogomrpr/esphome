@@ -44,6 +44,10 @@ def AUTO_LOAD(config: ConfigType | None) -> list[str]:
     return []
 
 
+SETPOINT_EXPIRY_MS = 45_000
+# Leave time for queued commands, BLE retries and the setpoint reply.
+MAX_ADAPTIVE_INTERVAL_MS = SETPOINT_EXPIRY_MS - 15_000
+
 daikin_madoka_ns = cg.esphome_ns.namespace("daikin_madoka")
 DaikinMadoka = daikin_madoka_ns.class_(
     "DaikinMadoka", climate.Climate, ble_client.BLEClientNode, cg.PollingComponent
@@ -166,10 +170,11 @@ def _validate_options(config: ConfigType) -> ConfigType:
         config[CONF_ADAPTIVE_SETPOINTS] = True
     if (
         config[CONF_ADAPTIVE_SETPOINTS]
-        and config[CONF_UPDATE_INTERVAL].total_milliseconds >= 45000
+        and config[CONF_UPDATE_INTERVAL].total_milliseconds > MAX_ADAPTIVE_INTERVAL_MS
     ):
         raise cv.Invalid(
-            "adaptive_setpoints requires an update_interval shorter than 45s",
+            "adaptive_setpoints requires an update_interval of "
+            f"{MAX_ADAPTIVE_INTERVAL_MS // 1000}s or less",
             path=[CONF_UPDATE_INTERVAL],
         )
     return config
@@ -218,6 +223,7 @@ async def to_code(config: ConfigType) -> None:
     readings = config.get(CONF_READINGS, {})
     if config[CONF_ADAPTIVE_SETPOINTS] or readings:
         cg.add_define("USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS")
+        cg.add_define("DAIKIN_MADOKA_SETPOINT_EXPIRY_MS", SETPOINT_EXPIRY_MS)
     if config[CONF_ADAPTIVE_SETPOINTS]:
         cg.add(var.enable_adaptive_setpoints())
     if readings:

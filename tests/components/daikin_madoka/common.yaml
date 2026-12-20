@@ -23,6 +23,7 @@ climate:
   - platform: daikin_madoka
     name: "Extended Madoka Climate"
     ble_client_id: madoka_extended
+    initial_layout: independent
     readings:
       indoor_hours:
         name: "Indoor hours"
@@ -108,6 +109,8 @@ climate:
         name: "Range enabled"
       temperature_profile:
         name: "Temperature profile"
+      command_status:
+        name: "Command status"
       last_fault:
         name: "Last fault"
       active_fault:
@@ -132,3 +135,20 @@ climate:
       maintenance_flags:
         name: "Maintenance flags"
         internal: true
+    controls:
+      auto_target:
+        name: "Auto target"
+      heat_target:
+        name: "Heat target"
+      cool_target:
+        name: "Cool target"
+      screen_contrast:
+        name: "Screen contrast"
+      screen_brightness:
+        name: "Screen brightness"
+      led_ring:
+        name: "LED ring"
+      cooling_speed:
+        name: "Fan speed"
+      reset_filter:
+        name: "Reset filter"

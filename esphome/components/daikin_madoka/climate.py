@@ -2,8 +2,11 @@ import esphome.codegen as cg
 from esphome.components import (
     binary_sensor,
     ble_client,
+    button,
     climate,
     esp32_ble,
+    number,
+    select,
     sensor,
     text_sensor,
 )
@@ -17,6 +20,7 @@ from esphome.const import (
     DEVICE_CLASS_PROBLEM,
     DEVICE_CLASS_TEMPERATURE,
     DEVICE_CLASS_TEMPERATURE_DELTA,
+    ENTITY_CATEGORY_CONFIG,
     ENTITY_CATEGORY_DIAGNOSTIC,
     ICON_BRIGHTNESS_6,
     ICON_FAN,
@@ -34,13 +38,21 @@ CODEOWNERS = ["@Petapton"]
 DEPENDENCIES = ["ble_client"]
 
 CONF_ADAPTIVE_SETPOINTS = "adaptive_setpoints"
+CONF_AUTO_TARGET = "auto_target"
+CONF_CONTROLS = "controls"
+CONF_COOL_TARGET = "cool_target"
+CONF_HEAT_TARGET = "heat_target"
+CONF_INITIAL_LAYOUT = "initial_layout"
 CONF_READINGS = "readings"
+CONF_RESET_FILTER = "reset_filter"
 CONF_TEMPERATURE_PROFILE = "temperature_profile"
 
 
 def AUTO_LOAD(config: ConfigType | None) -> list[str]:
-    if config is None or config.get(CONF_READINGS):
-        return ["sensor", "binary_sensor", "text_sensor"]
+    # The extended driver declares all six child entity types. Climate-only
+    # configurations do not need any of their platform dependencies.
+    if config is None or config.get(CONF_READINGS) or config.get(CONF_CONTROLS):
+        return ["sensor", "binary_sensor", "text_sensor", "number", "select", "button"]
     return []
 
 
@@ -48,6 +60,10 @@ daikin_madoka_ns = cg.esphome_ns.namespace("daikin_madoka")
 DaikinMadoka = daikin_madoka_ns.class_(
     "DaikinMadoka", climate.Climate, ble_client.BLEClientNode, cg.PollingComponent
 )
+MadokaTarget = daikin_madoka_ns.class_("MadokaTarget", number.Number)
+MadokaDisplayLevel = daikin_madoka_ns.class_("MadokaDisplayLevel", number.Number)
+MadokaFanSpeed = daikin_madoka_ns.class_("MadokaFanSpeed", select.Select)
+MadokaFilterReset = daikin_madoka_ns.class_("MadokaFilterReset", button.Button)
 
 # Keep the keys in sync with the driver's set_<key>_<domain> setters.
 _TEMPERATURE = {
@@ -135,6 +151,9 @@ TEXT_SENSORS = {
     CONF_TEMPERATURE_PROFILE: text_sensor.text_sensor_schema(
         icon="mdi:thermostat-auto"
     ),
+    "command_status": text_sensor.text_sensor_schema(
+        icon="mdi:message-check-outline", **_DIAGNOSTIC
+    ),
     "last_fault": text_sensor.text_sensor_schema(icon="mdi:history", **_DIAGNOSTIC),
     "active_fault": text_sensor.text_sensor_schema(icon="mdi:alert-circle-outline"),
     "heating_fan": text_sensor.text_sensor_schema(icon=ICON_FAN),
@@ -160,9 +179,77 @@ READINGS_SCHEMA = cv.Schema(
     }
 )
 
+# Each writable field has a protocol tag and, where required, a readback.
+TEMPERATURE_TARGETS = {
+    CONF_AUTO_TARGET: 0,
+    CONF_HEAT_TARGET: 0x21,
+    CONF_COOL_TARGET: 0x20,
+}
+DISPLAY_FIELDS = {
+    "screen_contrast": (0x31, "display_contrast", "mdi:contrast"),
+    "screen_brightness": (0x32, "display_brightness", ICON_BRIGHTNESS_6),
+    "led_ring": (0x33, "ring_brightness", "mdi:circle-outline"),
+}
+FAN_FIELDS = {
+    "cooling_speed": (0x20, "cooling_fan"),
+    "heating_speed": (0x21, "heating_fan"),
+}
+CONTROLS_SCHEMA = cv.All(
+    cv.Schema(
+        {
+            **{
+                cv.Optional(key): number.number_schema(
+                    MadokaTarget,
+                    device_class=DEVICE_CLASS_TEMPERATURE,
+                    unit_of_measurement=UNIT_CELSIUS,
+                    icon="mdi:thermostat",
+                )
+                for key in TEMPERATURE_TARGETS
+            },
+            **{
+                cv.Optional(key): number.number_schema(
+                    MadokaDisplayLevel,
+                    icon=icon,
+                    entity_category=ENTITY_CATEGORY_CONFIG,
+                )
+                for key, (_, _, icon) in DISPLAY_FIELDS.items()
+            },
+            **{
+                cv.Optional(key): select.select_schema(MadokaFanSpeed, icon=ICON_FAN)
+                for key in FAN_FIELDS
+            },
+            cv.Optional(CONF_RESET_FILTER): button.button_schema(
+                MadokaFilterReset,
+                icon="mdi:air-filter",
+                entity_category=ENTITY_CATEGORY_CONFIG,
+            ),
+        }
+    ),
+    cv.key_requires(CONF_AUTO_TARGET, CONF_HEAT_TARGET, CONF_COOL_TARGET),
+)
+
 
 def _validate_options(config: ConfigType) -> ConfigType:
-    if CONF_TEMPERATURE_PROFILE in config.get(CONF_READINGS, {}):
+    readings = config.get(CONF_READINGS, {})
+    controls = config.get(CONF_CONTROLS, {})
+    if CONF_INITIAL_LAYOUT in config and CONF_AUTO_TARGET not in controls:
+        raise cv.Invalid(
+            "initial_layout requires controls.auto_target", path=[CONF_INITIAL_LAYOUT]
+        )
+    required = {
+        key: field[1] for key, field in {**DISPLAY_FIELDS, **FAN_FIELDS}.items()
+    }
+    required[CONF_RESET_FILTER] = "filter_cleaning"
+    for key, reading in required.items():
+        if key in controls and reading not in readings:
+            raise cv.Invalid(
+                f"{key} requires readings.{reading}", path=[CONF_CONTROLS, key]
+            )
+
+    if (
+        CONF_TEMPERATURE_PROFILE in readings
+        or TEMPERATURE_TARGETS.keys() & controls.keys()
+    ):
         config[CONF_ADAPTIVE_SETPOINTS] = True
     if (
         config[CONF_ADAPTIVE_SETPOINTS]
@@ -182,6 +269,10 @@ CONFIG_SCHEMA = cv.All(
         {
             cv.Optional(CONF_ADAPTIVE_SETPOINTS, default=False): cv.boolean,
             cv.Optional(CONF_READINGS): READINGS_SCHEMA,
+            cv.Optional(CONF_CONTROLS): CONTROLS_SCHEMA,
+            cv.Optional(CONF_INITIAL_LAYOUT): cv.one_of(
+                "linked", "independent", lower=True
+            ),
         }
     )
     .extend(cv.polling_component_schema("10s")),
@@ -216,12 +307,16 @@ async def to_code(config: ConfigType) -> None:
         await climate.register_climate(var, config, preferences=False)
 
     readings = config.get(CONF_READINGS, {})
-    if config[CONF_ADAPTIVE_SETPOINTS] or readings:
+    controls = config.get(CONF_CONTROLS, {})
+    if config[CONF_ADAPTIVE_SETPOINTS] or readings or controls:
         cg.add_define("USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS")
     if config[CONF_ADAPTIVE_SETPOINTS]:
         cg.add(var.enable_adaptive_setpoints())
+    if not (readings or controls):
+        return
+    cg.add_define("USE_DAIKIN_MADOKA_EXTENDED")
+
     if readings:
-        cg.add_define("USE_DAIKIN_MADOKA_EXTENDED")
         for group, domain, create in (
             (SENSORS, "sensor", sensor.sub_sensors(readings)),
             (
@@ -234,3 +329,39 @@ async def to_code(config: ConfigType) -> None:
             for key in group:
                 await create(key, getattr(var, f"set_{key}_{domain}"))
         cg.add(var.enable_readings())
+
+    if CONF_INITIAL_LAYOUT in config:
+        cg.add(
+            var.set_initial_independent(config[CONF_INITIAL_LAYOUT] == "independent")
+        )
+    numbers = number.sub_numbers(controls)
+    for key, tag in TEMPERATURE_TARGETS.items():
+        await numbers(
+            key,
+            getattr(var, f"set_{key}_number"),
+            var,
+            tag,
+            min_value=16,
+            max_value=32,
+            step=1,
+        )
+    for key, (tag, _, _) in DISPLAY_FIELDS.items():
+        await numbers(
+            key,
+            getattr(var, f"set_{key}_number"),
+            var,
+            tag,
+            min_value=0,
+            max_value=19,
+            step=1,
+        )
+    speeds = select.sub_selects(controls)
+    for key, (tag, _) in FAN_FIELDS.items():
+        await speeds(
+            key,
+            getattr(var, f"set_{key}_select"),
+            var,
+            tag,
+            options=["Auto", "Low", "Medium", "High"],
+        )
+    await button.sub_buttons(controls)(CONF_RESET_FILTER, None, var)

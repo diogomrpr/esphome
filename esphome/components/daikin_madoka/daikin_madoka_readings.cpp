@@ -14,12 +14,6 @@ constexpr uint32_t HOURS_EXPIRE = 0x30100;
 constexpr uint32_t HOURS_RECHECK = 0x30200;
 }  // namespace
 
-void DaikinMadoka::setup() {
-  if (this->controller_connected_binary_sensor_) {
-    this->controller_connected_binary_sensor_->publish_initial_state(false);
-  }
-}
-
 sensor::Sensor *DaikinMadoka::hour_sensor_(uint8_t index) {
   switch (index) {
     case 0:
@@ -148,12 +142,16 @@ void DaikinMadoka::start_readings_() {
 }
 
 void DaikinMadoka::stop_readings_() {
+  this->set_profile_({});
   for (const auto &group : READING_GROUPS) {
     this->cancel_timeout(READ_TIMER + group.cmd);
     this->cancel_timeout(EXPIRY_TIMER + group.cmd);
   }
   this->stop_hours_();
   this->clear_readings();
+  this->sync_controls_(CMD_GET_SETPOINT);
+  this->sync_controls_(0x0302);
+  this->sync_controls_(CMD_GET_FAN_SPEED);
 }
 
 void DaikinMadoka::schedule_read_(uint16_t cmd, uint32_t delay_ms) {
@@ -203,6 +201,7 @@ void DaikinMadoka::receive_readings_(std::span<const uint8_t> msg) {
     } else {
       this->parse_readings(msg);
     }
+    this->sync_controls_(cmd);
     // Every fresh reply postpones the fallback. Healthy 10 s polls need no extra reads.
     const bool climate_group = group.refresh_ms == 0;
     this->schedule_read_(cmd, climate_group ? CLIMATE_RETRY_MS : group.refresh_ms);
@@ -214,6 +213,7 @@ void DaikinMadoka::receive_readings_(std::span<const uint8_t> msg) {
         this->set_profile_({});
       }
       this->clear_group(cmd);
+      this->sync_controls_(cmd);
       if (climate_group) {
         this->expire_climate_(cmd);
       }

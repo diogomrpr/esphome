@@ -43,6 +43,8 @@ static uint32_t get_command_cooldown(uint16_t cmd) {
       return 600;
     case CMD_SET_SETPOINT:
       return 400;
+    case CMD_SET_DISPLAY:
+    case CMD_RESET_FILTER:
     case CMD_SET_FAN_SPEED:
       return 200;
     default:
@@ -64,10 +66,19 @@ void DaikinMadoka::control(const ClimateCall &call) {
   if (this->adaptive_setpoints_) {
     const auto scalar = call.get_target_temperature();
     if (scalar || low || high) {
-      if (scalar) {
+      if (this->single_target_ && scalar && !low && !high) {
+        const auto mode = mode_opt.value_or(this->mode);
+        (mode == CLIMATE_MODE_HEAT ? low : high) = scalar;
+      } else if (this->single_target_ || scalar) {
         this->reject_temperature_();
         return;
       }
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+      if (!this->layout_matches_()) {
+        this->reject_temperature_();
+        return;
+      }
+#endif
       setpoint_args = this->setpoints_.encode(low, high, this->heat_, this->cool_);
       if (!this->link_active_ || setpoint_args.empty()) {
         this->reject_temperature_();
@@ -140,7 +151,7 @@ void DaikinMadoka::set_profile_(const SetpointConfig &profile) {
   const bool changed = !(this->setpoints_ == profile);
   this->setpoints_ = profile;
 #ifdef USE_DAIKIN_MADOKA_EXTENDED
-  publish_text(this->temperature_profile_text_sensor_, profile.description());
+  this->observe_layout_();
 #endif
   if (!changed) {
     return;
@@ -151,22 +162,46 @@ void DaikinMadoka::set_profile_(const SetpointConfig &profile) {
       query.args = {};
     }
   }
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  if (this->pending_commands_[2].cmd == CMD_SET_SETPOINT) {
+    this->clear_commands_();
+  }
+#endif
 }
 
 void DaikinMadoka::clear_setpoints_() {
   this->set_profile_({});
   this->heat_ = this->cool_ = NAN;
   this->refresh_climate_targets_();
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  this->sync_targets_();
+#endif
   this->publish_state();
 }
 
 void DaikinMadoka::refresh_climate_targets_() {
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  if (this->single_target_) {
+    this->target_temperature =
+        this->layout_matches_() ? (this->mode == CLIMATE_MODE_HEAT ? this->heat_ : this->cool_) : NAN;
+    return;
+  }
+  if (this->auto_target_number_ && !this->layout_matches_()) {
+    this->target_temperature_low = this->target_temperature_high = NAN;
+    return;
+  }
+#endif
   this->target_temperature_low = this->heat_;
   this->target_temperature_high = this->cool_;
 }
 
 void DaikinMadoka::reject_temperature_() {
   ESP_LOGW(TAG, "Waiting for a recognized setpoint profile or a target within its limits");
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  if (!this->command_type_) {
+    publish_text(this->command_status_text_sensor_, "Rejected (Temperature)");
+  }
+#endif
   this->publish_state();
   this->update();
 }
@@ -232,6 +267,11 @@ void DaikinMadoka::clear_link_state_() {
   if (this->controller_connected_binary_sensor_) {
     this->controller_connected_binary_sensor_->publish_state(false);
   }
+  this->clear_commands_();
+  this->reset_pending_ = false;
+  this->cancel_timeout(RESET_ARM_ID);
+  this->cancel_timeout(DISPLAY_READ_ID);
+  this->cancel_timeout(FILTER_READ_ID);
   this->stop_readings_();
 #endif
 #ifdef USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS
@@ -241,8 +281,12 @@ void DaikinMadoka::clear_link_state_() {
 #endif
 
   this->current_temperature = NAN;
-  this->target_temperature_low = NAN;
-  this->target_temperature_high = NAN;
+  if (this->single_target_) {
+    this->target_temperature = NAN;
+  } else {
+    this->target_temperature_low = NAN;
+    this->target_temperature_high = NAN;
+  }
   // ClimateMode has no unknown value. Keep the last confirmed mode, never synthesize OFF.
   this->power_known_ = false;
   this->power_on_ = false;
@@ -363,10 +407,18 @@ void DaikinMadoka::process_incoming_chunk_(std::span<const uint8_t> chunk) {
 }
 
 void DaikinMadoka::enqueue_query_(uint16_t cmd, std::span<const uint8_t> args, bool requires_profile) {
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  if (cmd & CMD_SET_FLAG) {
+    this->track_command_(cmd, args);
+  }
+#endif
   Query *same = nullptr;
   Query *mode_behind = nullptr;
   for (Query &queued : this->query_queue_) {
     if (queued.cmd == cmd) {
+      if (cmd == CMD_SET_DISPLAY && queued.args[0] != args[0]) {
+        continue;
+      }
       same = &queued;
     } else if (cmd == CMD_SET_SETTING_STATUS && queued.cmd == CMD_SET_OPERATION_MODE && same != nullptr) {
       mode_behind = &queued;
@@ -404,6 +456,11 @@ void DaikinMadoka::fail_command_(uint16_t cmd) {
       }
     }
   }
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  if ((cmd & CMD_SET_FLAG) && cmd != CMD_RESET_FILTER) {
+    this->clear_commands_();
+  }
+#endif
 }
 
 void DaikinMadoka::send_next_query_() {
@@ -435,14 +492,31 @@ void DaikinMadoka::send_next_query_() {
   if (is_set && !this->get_in_flight_) {
     this->assembler_.reset();
   }
-  if (this->write_query_(query)) {
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  const bool expired = cmd == CMD_RESET_FILTER && !this->reset_pending_;
+  if (cmd == CMD_RESET_FILTER) {
+    this->reset_pending_ = false;
+    this->cancel_timeout(RESET_ARM_ID);
+  }
+#else
+  constexpr bool expired = false;
+#endif
+  if (expired) {
+    this->query_queue_.pop();
+  } else if (this->write_query_(query)) {
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+    this->sent_command_(query);
+    if (cmd == CMD_SET_DISPLAY || cmd == CMD_RESET_FILTER) {
+      this->on_control_sent_(cmd);
+    }
+#endif
     this->query_queue_.pop();
     this->get_in_flight_ = !is_set;
     if (cmd == CMD_SET_SETTING_STATUS || cmd == CMD_SET_OPERATION_MODE) {
       // A mode change and its power-on share a single delayed read.
       this->set_timeout(POST_MODE_READ_TIMEOUT_ID, POST_MODE_READ_DELAY_MS, [this]() { this->update(); });
     }
-  } else if (++query.failures >= 3) {
+  } else if (cmd == CMD_RESET_FILTER || cmd == CMD_SET_DISPLAY || ++query.failures >= 3) {
     this->query_queue_.pop();
     this->fail_command_(cmd);
   }
@@ -489,6 +563,12 @@ void DaikinMadoka::update_mode_from_status_() {
   } else if (this->device_mode_ < DEVICE_MODES.size()) {
     this->mode = DEVICE_MODES[this->device_mode_];
   }
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  if (this->single_target_) {
+    this->refresh_climate_targets_();
+    this->sync_targets_();
+  }
+#endif
 }
 
 void DaikinMadoka::parse_cb_(std::span<const uint8_t> msg) {
@@ -499,6 +579,12 @@ void DaikinMadoka::parse_cb_(std::span<const uint8_t> msg) {
 
   ESP_LOGV(TAG, "Parsing message. ID: 0x%04X, len: %u", message_function_id(msg), msg.size());
   ESP_LOGV_HEX(TAG, msg.data(), msg.size(), 256, "%s");
+
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  if (message_function_id(msg) != CMD_GET_SETPOINT) {
+    this->check_command_(msg);
+  }
+#endif
 
   switch (message_function_id(msg)) {
     case CMD_GET_SETTING_STATUS: {
@@ -540,6 +626,9 @@ void DaikinMadoka::parse_cb_(std::span<const uint8_t> msg) {
           this->target_temperature_low = decode_setpoint(low);
         }
       }
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+      this->check_command_(msg);
+#endif
       break;
     }
     case CMD_GET_FAN_SPEED: {

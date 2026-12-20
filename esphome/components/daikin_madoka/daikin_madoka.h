@@ -81,7 +81,11 @@ class DaikinMadoka final : public climate::Climate,
 {
  public:
 #ifdef USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS
-  void enable_adaptive_setpoints() { this->adaptive_setpoints_ = true; }
+  void enable_adaptive_setpoints() {
+    this->adaptive_setpoints_ = true;
+    this->add_on_control_callback(
+        [this](climate::ClimateCall &call) { SetpointConfig::normalize_range(call, this->heat_, this->cool_); });
+  }
 #endif
 #ifdef USE_DAIKIN_MADOKA_EXTENDED
   SUB_BINARY_SENSOR(controller_connected)
@@ -150,7 +154,7 @@ class DaikinMadoka final : public climate::Climate,
  protected:
   void control(const climate::ClimateCall &call) override;
 
-  void enqueue_query_(uint16_t cmd, std::span<const uint8_t> args, bool requires_profile = false);
+  bool enqueue_query_(uint16_t cmd, std::span<const uint8_t> args, bool requires_profile = false);
   void send_next_query_();
   bool write_query_(const Query &query);
   void process_incoming_chunk_(std::span<const uint8_t> chunk);
@@ -160,6 +164,8 @@ class DaikinMadoka final : public climate::Climate,
 
 #ifdef USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS
   void set_profile_(const SetpointConfig &profile);
+  QueryArgs encode_setpoints_(std::optional<float> low, std::optional<float> high,
+                              std::optional<climate::ClimateMode> requested_mode);
   void clear_setpoints_();
   float heat_{NAN}, cool_{NAN};
   void refresh_climate_targets_();

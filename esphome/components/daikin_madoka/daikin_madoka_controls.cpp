@@ -127,8 +127,8 @@ void DaikinMadoka::set_target(uint8_t tag, float value) {
     return;
   }
   const auto requested = std::optional<float>(value);
-  const auto args = this->setpoints_.encode(tag == 0x21 ? requested : std::nullopt,
-                                            tag == 0x20 ? requested : std::nullopt, this->heat_, this->cool_);
+  const auto args = this->encode_setpoints_(tag == 0x21 ? requested : std::nullopt,
+                                            tag == 0x20 ? requested : std::nullopt, std::nullopt);
   if (args.empty()) {
     this->reject_temperature_();
     return;

@@ -12,6 +12,7 @@ from esphome.config import validate_config
 from esphome.const import PlatformFramework
 from esphome.core import CORE
 from esphome.types import ConfigType
+from tests.component_tests.helpers import get_define_value
 from tests.component_tests.types import SetCoreConfigCallable
 
 BASE = {"name": "Madoka", "ble_client_id": "controller"}
@@ -25,7 +26,7 @@ def _entities(*keys: str) -> ConfigType:
     ("options", "adaptive", "extended"),
     [
         ({"update_interval": "never"}, False, False),
-        ({"adaptive_setpoints": True, "update_interval": "44999ms"}, True, False),
+        ({"adaptive_setpoints": True, "update_interval": "30s"}, True, False),
         ({"readings": _entities("power")}, False, True),
         ({"readings": _entities("temperature_profile")}, True, True),
         ({"controls": _entities("heat_target")}, True, True),
@@ -51,6 +52,8 @@ def test_optional_features(options: ConfigType, adaptive: bool, extended: bool) 
     defines = {define.name for define in CORE.defines}
     assert ("USE_DAIKIN_MADOKA_EXTENDED" in defines) == extended
     assert ("USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS" in defines) == (adaptive or extended)
+    expected_expiry = "45000" if adaptive or extended else None
+    assert get_define_value("DAIKIN_MADOKA_SETPOINT_EXPIRY_MS") == expected_expiry
     assert ("->enable_adaptive_setpoints();" in CORE.cpp_main_section) == adaptive
     assert ("->enable_readings();" in CORE.cpp_main_section) == ("readings" in options)
 
@@ -97,13 +100,17 @@ def test_layout_requires_all_targets(missing: str) -> None:
 @pytest.mark.parametrize(
     "options",
     [
+        {"adaptive_setpoints": True, "update_interval": "30001ms"},
+        {"adaptive_setpoints": True, "update_interval": "44999ms"},
         {"adaptive_setpoints": True, "update_interval": "45s"},
+        {"adaptive_setpoints": True, "update_interval": "60s"},
+        {"adaptive_setpoints": True, "update_interval": "never"},
         {"readings": _entities("temperature_profile"), "update_interval": "60s"},
         {"controls": _entities("heat_target"), "update_interval": "never"},
     ],
 )
 def test_profile_must_be_refreshed_before_expiry(options: ConfigType) -> None:
-    with pytest.raises(cv.Invalid, match="update_interval"):
+    with pytest.raises(cv.Invalid, match="update_interval of 30s or less"):
         CONFIG_SCHEMA({**BASE, **options})
 
 

@@ -164,7 +164,7 @@ class MadokaReadings {
         break;
       }
       case 0x0302:
-        // A ring-only reply does not contain display contrast or brightness.
+        // A ring-only diagnostic reply does not contain display contrast or brightness.
         if (msg.size() == 4 || !arg(0x31).empty() || !arg(0x32).empty()) {
           publish_byte(display_contrast_sensor_, arg(0x31), 19);
           publish_byte(display_brightness_sensor_, arg(0x32), 19);

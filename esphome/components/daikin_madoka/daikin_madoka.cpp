@@ -273,6 +273,9 @@ void DaikinMadoka::clear_link_state_() {
   this->cancel_timeout(DISPLAY_READ_ID);
   this->cancel_timeout(FILTER_READ_ID);
   this->stop_readings_();
+  if (this->reading_diagnostics_) {
+    this->diagnostics_interrupted_ = true;
+  }
 #endif
 #ifdef USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS
   this->cancel_timeout(SETPOINT_TIMEOUT_ID);
@@ -387,6 +390,13 @@ void DaikinMadoka::update() {
 void DaikinMadoka::process_incoming_chunk_(std::span<const uint8_t> chunk) {
   switch (this->assembler_.feed(chunk)) {
     case ChunkResult::CHUNK_RESULT_COMPLETE:
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+      if (this->reset_lock_ && this->reset_replies_ < this->reset_submissions_ &&
+          is_valid_message(this->assembler_.message()) &&
+          message_function_id(this->assembler_.message()) == CMD_RESET_FILTER) {
+        ++this->reset_replies_;
+      }
+#endif
       this->parse_cb_(this->assembler_.message());
 #ifdef USE_DAIKIN_MADOKA_EXTENDED
       this->receive_readings_(this->assembler_.message());
@@ -581,6 +591,9 @@ void DaikinMadoka::parse_cb_(std::span<const uint8_t> msg) {
   ESP_LOGV_HEX(TAG, msg.data(), msg.size(), 256, "%s");
 
 #ifdef USE_DAIKIN_MADOKA_EXTENDED
+  if (this->reading_diagnostics_ && !this->diagnostics_interrupted_) {
+    this->collect_diagnostics_(msg);
+  }
   if (message_function_id(msg) != CMD_GET_SETPOINT) {
     this->check_command_(msg);
   }

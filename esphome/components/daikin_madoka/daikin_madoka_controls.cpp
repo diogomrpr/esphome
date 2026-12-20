@@ -68,7 +68,7 @@ void DaikinMadoka::observe_layout_() {
   this->set_timeout(LAYOUT_TIMEOUT_ID, 2000, [this]() {
     this->layout_confirmations_ = 0;
     if (!App.is_setup_complete() || !this->link_active_ || this->node_state != espbt::ClientState::ESTABLISHED ||
-        this->command_type_ || this->reset_pending_ ||
+        this->command_type_ || this->reading_diagnostics_ || this->reset_pending_ ||
         this->setpoints_.profile == TargetProfile::TARGET_PROFILE_UNKNOWN || this->layout_matches_()) {
       return;
     }
@@ -176,6 +176,7 @@ void DaikinMadoka::on_control_sent_(uint16_t cmd) {
   if (cmd == CMD_SET_DISPLAY) {
     this->set_timeout(DISPLAY_READ_ID, 600, [this]() { this->schedule_read_(0x0302, 1); });
   } else if (cmd == CMD_RESET_FILTER) {
+    ++this->reset_submissions_;
     this->reset_lock_ = true;
     this->set_timeout(RESET_LOCK_ID, 30000, [this]() { this->reset_lock_ = false; });
     this->set_timeout(FILTER_READ_ID, 1200, [this]() { this->schedule_read_(0x0100, 1); });
@@ -344,6 +345,9 @@ void DaikinMadoka::verify_commands_() {
   // The ordinary post-write read is first. Only retry outstanding reads, never the setting.
   ++this->verification_round_;
   this->set_timeout(COMMAND_READ_ID, 3000, [this]() { this->verify_commands_(); });
+  if (this->reading_diagnostics_) {
+    return;
+  }
   for (const auto &pending : this->pending_commands_) {
     if (pending.sent) {
       this->enqueue_query_(pending.cmd & ~CMD_SET_FLAG, NO_ARGS);

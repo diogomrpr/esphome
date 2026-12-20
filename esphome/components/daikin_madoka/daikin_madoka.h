@@ -24,6 +24,7 @@
 #include "esphome/components/number/number.h"
 #include "esphome/components/select/select.h"
 #include "esphome/core/preferences.h"
+#include <string>
 #endif
 
 namespace esphome::daikin_madoka {
@@ -103,7 +104,12 @@ class DaikinMadoka final : public climate::Climate,
   void set_display_level(uint8_t tag, float value);
   void set_fan_channel(uint8_t tag, size_t index);
   void reset_filter();
+  uint32_t reset_submissions() const { return this->reset_submissions_; }
+  uint32_t reset_replies() const { return this->reset_replies_; }
+
   void enable_readings() { this->readings_enabled_ = true; }
+  bool begin_diagnostics(const std::string &section);
+  std::string end_diagnostics();
 #endif
   void update() override;
   void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
@@ -200,6 +206,8 @@ class DaikinMadoka final : public climate::Climate,
   void sync_controls_(uint16_t cmd);
   bool reset_pending_{false};
   bool reset_lock_{false};
+  uint32_t reset_submissions_{0};
+  uint32_t reset_replies_{0};
   bool readings_enabled_{false};
   sensor::Sensor *hour_sensor_(uint8_t index);
   void schedule_hour_(uint8_t index, uint32_t delay_ms, uint8_t attempt);
@@ -210,6 +218,13 @@ class DaikinMadoka final : public climate::Climate,
   void schedule_read_(uint16_t cmd, uint32_t delay_ms);
   void receive_readings_(std::span<const uint8_t> msg);
 
+  // A diagnostic request has exclusive use of this small response buffer for two seconds.
+  bool reading_diagnostics_{false};
+  bool diagnostics_interrupted_{false};
+  uint16_t diagnostic_cmd_{0};
+  uint8_t diagnostic_energy_tag_{0};
+  std::string diagnostic_result_;
+  void collect_diagnostics_(std::span<const uint8_t> msg);
   static constexpr uint32_t DISPLAY_READ_ID = 3;
   static constexpr uint32_t FILTER_READ_ID = 4;
   static constexpr uint32_t RESET_LOCK_ID = 5;

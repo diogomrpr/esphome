@@ -35,7 +35,7 @@ void DaikinMadoka::schedule_hour_(uint8_t index, uint32_t delay_ms, uint8_t atte
     if (this->node_state != espbt::ClientState::ESTABLISHED) {
       return;
     }
-    if (this->query_cooldown_ || this->poll_pending_ || !this->query_queue_.empty()) {
+    if (this->reading_diagnostics_ || this->query_cooldown_ || this->poll_pending_ || !this->query_queue_.empty()) {
       this->schedule_hour_(index, 1150, attempt);
       return;
     }
@@ -52,8 +52,8 @@ void DaikinMadoka::schedule_hour_(uint8_t index, uint32_t delay_ms, uint8_t atte
       // A missing value may be temporary. Make one identical GET while idle.
       // A completed counter cancels just its own outstanding recheck.
       this->set_timeout(HOURS_RECHECK + index, 1500, [this, tag]() {
-        if (this->node_state != espbt::ClientState::ESTABLISHED || this->query_cooldown_ || this->poll_pending_ ||
-            !this->query_queue_.empty()) {
+        if (this->node_state != espbt::ClientState::ESTABLISHED || this->reading_diagnostics_ ||
+            this->query_cooldown_ || this->poll_pending_ || !this->query_queue_.empty()) {
           return;
         }
         this->enqueue_query_(0x0112, std::array<uint8_t, 6>{2, 1, 0, tag, 1, 0});
@@ -160,8 +160,8 @@ void DaikinMadoka::schedule_read_(uint16_t cmd, uint32_t delay_ms) {
       this->check_link_();
       return;
     }
-    // Leave climate traffic in front of background reads.
-    if (this->query_cooldown_ || this->poll_pending_ || !this->query_queue_.empty()) {
+    // Leave climate traffic and manual diagnostic reads in front of background reads.
+    if (this->reading_diagnostics_ || this->query_cooldown_ || this->poll_pending_ || !this->query_queue_.empty()) {
       this->schedule_read_(cmd, 1000);
       return;
     }

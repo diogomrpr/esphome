@@ -1,7 +1,31 @@
 import esphome.codegen as cg
-from esphome.components import ble_client, climate, esp32_ble
+from esphome.components import (
+    binary_sensor,
+    ble_client,
+    climate,
+    esp32_ble,
+    sensor,
+    text_sensor,
+)
 import esphome.config_validation as cv
-from esphome.const import CONF_UPDATE_INTERVAL, __version__ as ESPHOME_VERSION
+from esphome.const import (
+    CONF_POWER,
+    CONF_UPDATE_INTERVAL,
+    DEVICE_CLASS_CONNECTIVITY,
+    DEVICE_CLASS_DURATION,
+    DEVICE_CLASS_POWER,
+    DEVICE_CLASS_PROBLEM,
+    DEVICE_CLASS_TEMPERATURE,
+    DEVICE_CLASS_TEMPERATURE_DELTA,
+    ENTITY_CATEGORY_DIAGNOSTIC,
+    ICON_BRIGHTNESS_6,
+    ICON_FAN,
+    ICON_TIMER,
+    STATE_CLASS_MEASUREMENT,
+    UNIT_CELSIUS,
+    UNIT_HOUR,
+    __version__ as ESPHOME_VERSION,
+)
 from esphome.core import Version
 import esphome.final_validate as fv
 from esphome.types import ConfigType
@@ -10,14 +34,136 @@ CODEOWNERS = ["@Petapton"]
 DEPENDENCIES = ["ble_client"]
 
 CONF_ADAPTIVE_SETPOINTS = "adaptive_setpoints"
+CONF_READINGS = "readings"
+CONF_TEMPERATURE_PROFILE = "temperature_profile"
+
+
+def AUTO_LOAD(config: ConfigType | None) -> list[str]:
+    if config is None or config.get(CONF_READINGS):
+        return ["sensor", "binary_sensor", "text_sensor"]
+    return []
+
 
 daikin_madoka_ns = cg.esphome_ns.namespace("daikin_madoka")
 DaikinMadoka = daikin_madoka_ns.class_(
     "DaikinMadoka", climate.Climate, ble_client.BLEClientNode, cg.PollingComponent
 )
 
+# Keep the keys in sync with the driver's set_<key>_<domain> setters.
+_TEMPERATURE = {
+    "device_class": DEVICE_CLASS_TEMPERATURE,
+    "unit_of_measurement": UNIT_CELSIUS,
+    "accuracy_decimals": 1,
+}
+_DIAGNOSTIC = {"entity_category": ENTITY_CATEGORY_DIAGNOSTIC}
+SENSORS = {
+    **{
+        key: sensor.sensor_schema(
+            device_class=DEVICE_CLASS_DURATION,
+            unit_of_measurement=UNIT_HOUR,
+            accuracy_decimals=0,
+            icon=ICON_TIMER,
+            **_DIAGNOSTIC,
+        )
+        for key in ("indoor_hours", "fan_hours", "power_hours")
+    },
+    "room_temperature": sensor.sensor_schema(
+        **_TEMPERATURE, state_class=STATE_CLASS_MEASUREMENT
+    ),
+    "heating_target": sensor.sensor_schema(**_TEMPERATURE),
+    "cooling_target": sensor.sensor_schema(**_TEMPERATURE),
+    **{
+        f"{mode}_{limit}": sensor.sensor_schema(**_TEMPERATURE, **_DIAGNOSTIC)
+        for mode in ("heating", "cooling")
+        for limit in ("minimum", "maximum")
+    },
+    "minimum_gap": sensor.sensor_schema(
+        device_class=DEVICE_CLASS_TEMPERATURE_DELTA,
+        unit_of_measurement=UNIT_CELSIUS,
+        accuracy_decimals=0,
+        **_DIAGNOSTIC,
+    ),
+    **{
+        key: sensor.sensor_schema(icon=icon, accuracy_decimals=0, **_DIAGNOSTIC)
+        for key, icon in {
+            "setpoint_mode": "mdi:tune",
+            "display_contrast": "mdi:contrast",
+            "display_brightness": ICON_BRIGHTNESS_6,
+            "ring_brightness": "mdi:circle-outline",
+        }.items()
+    },
+}
+BINARY_SENSORS = {
+    "controller_connected": binary_sensor.binary_sensor_schema(
+        device_class=DEVICE_CLASS_CONNECTIVITY, **_DIAGNOSTIC
+    ),
+    CONF_POWER: binary_sensor.binary_sensor_schema(device_class=DEVICE_CLASS_POWER),
+    **{
+        key: binary_sensor.binary_sensor_schema(device_class=DEVICE_CLASS_PROBLEM)
+        for key in (
+            "filter_cleaning",
+            "filter_replacement",
+            "error",
+            "warning",
+            "alarm",
+        )
+    },
+    **{
+        key: binary_sensor.binary_sensor_schema(icon=icon, **_DIAGNOSTIC)
+        for key, icon in {
+            "forced_thermo_off": "mdi:thermostat-off",
+            "backup_operation": "mdi:backup-restore",
+            "commissioning": "mdi:wrench",
+            "quick_start": "mdi:rocket-launch-outline",
+            "test_operation": "mdi:test-tube",
+            "duty_rotation": "mdi:rotate-right",
+            "clean_element": "mdi:air-filter",
+            "self_cleaning_filter": "mdi:air-filter",
+            "dustbox": "mdi:delete-outline",
+            "centralized_control": "mdi:remote",
+            "range_enabled": "mdi:thermometer-lines",
+        }.items()
+    },
+    "defrost_hot_start": binary_sensor.binary_sensor_schema(icon="mdi:snowflake-melt"),
+    "setback_active": binary_sensor.binary_sensor_schema(
+        icon="mdi:thermometer-chevron-down"
+    ),
+    "schedule_enabled": binary_sensor.binary_sensor_schema(icon="mdi:calendar-clock"),
+    "holiday_enabled": binary_sensor.binary_sensor_schema(icon="mdi:calendar-star"),
+}
+TEXT_SENSORS = {
+    CONF_TEMPERATURE_PROFILE: text_sensor.text_sensor_schema(
+        icon="mdi:thermostat-auto"
+    ),
+    "last_fault": text_sensor.text_sensor_schema(icon="mdi:history", **_DIAGNOSTIC),
+    "active_fault": text_sensor.text_sensor_schema(icon="mdi:alert-circle-outline"),
+    "heating_fan": text_sensor.text_sensor_schema(icon=ICON_FAN),
+    "cooling_fan": text_sensor.text_sensor_schema(icon=ICON_FAN),
+    **{
+        key: text_sensor.text_sensor_schema(**_DIAGNOSTIC)
+        for key in (
+            "heating_fan_mask",
+            "cooling_fan_mask",
+            "firmware_version",
+            "ble_version",
+            "api_version",
+            "capability_flags",
+            "maintenance_flags",
+        )
+    },
+}
+READINGS_SCHEMA = cv.Schema(
+    {
+        cv.Optional(key): schema
+        for group in (SENSORS, BINARY_SENSORS, TEXT_SENSORS)
+        for key, schema in group.items()
+    }
+)
+
 
 def _validate_options(config: ConfigType) -> ConfigType:
+    if CONF_TEMPERATURE_PROFILE in config.get(CONF_READINGS, {}):
+        config[CONF_ADAPTIVE_SETPOINTS] = True
     if (
         config[CONF_ADAPTIVE_SETPOINTS]
         and config[CONF_UPDATE_INTERVAL].total_milliseconds >= 45000
@@ -32,7 +178,12 @@ def _validate_options(config: ConfigType) -> ConfigType:
 CONFIG_SCHEMA = cv.All(
     climate.climate_schema(DaikinMadoka)
     .extend(ble_client.BLE_CLIENT_SCHEMA)
-    .extend({cv.Optional(CONF_ADAPTIVE_SETPOINTS, default=False): cv.boolean})
+    .extend(
+        {
+            cv.Optional(CONF_ADAPTIVE_SETPOINTS, default=False): cv.boolean,
+            cv.Optional(CONF_READINGS): READINGS_SCHEMA,
+        }
+    )
     .extend(cv.polling_component_schema("10s")),
     _validate_options,
 )
@@ -64,6 +215,22 @@ async def to_code(config: ConfigType) -> None:
     else:
         await climate.register_climate(var, config, preferences=False)
 
-    if config[CONF_ADAPTIVE_SETPOINTS]:
+    readings = config.get(CONF_READINGS, {})
+    if config[CONF_ADAPTIVE_SETPOINTS] or readings:
         cg.add_define("USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS")
+    if config[CONF_ADAPTIVE_SETPOINTS]:
         cg.add(var.enable_adaptive_setpoints())
+    if readings:
+        cg.add_define("USE_DAIKIN_MADOKA_EXTENDED")
+        for group, domain, create in (
+            (SENSORS, "sensor", sensor.sub_sensors(readings)),
+            (
+                BINARY_SENSORS,
+                "binary_sensor",
+                binary_sensor.sub_binary_sensors(readings),
+            ),
+            (TEXT_SENSORS, "text_sensor", text_sensor.sub_text_sensors(readings)),
+        ):
+            for key in group:
+                await create(key, getattr(var, f"set_{key}_{domain}"))
+        cg.add(var.enable_readings())

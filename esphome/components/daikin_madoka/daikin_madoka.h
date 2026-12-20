@@ -18,6 +18,10 @@
 #include "daikin_madoka_setpoint.h"
 #endif
 
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+#include "daikin_madoka_readings.h"
+#endif
+
 namespace esphome::daikin_madoka {
 
 namespace espbt = esphome::esp32_ble_tracker;
@@ -55,10 +59,26 @@ struct Query {
   uint8_t failures{0};
 };
 
-class DaikinMadoka final : public climate::Climate, public esphome::ble_client::BLEClientNode, public PollingComponent {
+class DaikinMadoka final : public climate::Climate,
+                           public esphome::ble_client::BLEClientNode,
+                           public PollingComponent
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+    ,
+                           public MadokaReadings
+#endif
+{
  public:
 #ifdef USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS
   void enable_adaptive_setpoints() { this->adaptive_setpoints_ = true; }
+#endif
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  SUB_BINARY_SENSOR(controller_connected)
+  void setup() override;
+  SUB_TEXT_SENSOR(temperature_profile)
+  SUB_SENSOR(indoor_hours)
+  SUB_SENSOR(fan_hours)
+  SUB_SENSOR(power_hours)
+  void enable_readings() { this->readings_enabled_ = true; }
 #endif
   void update() override;
   void gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t gattc_if,
@@ -124,6 +144,18 @@ class DaikinMadoka final : public climate::Climate, public esphome::ble_client::
   bool link_active_{false};
   bool power_known_{false};
   static constexpr uint32_t POST_MODE_READ_TIMEOUT_ID = 2;
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  void expire_climate_(uint16_t cmd);
+  bool readings_enabled_{false};
+  sensor::Sensor *hour_sensor_(uint8_t index);
+  void schedule_hour_(uint8_t index, uint32_t delay_ms, uint8_t attempt);
+  void receive_hours_(std::span<const uint8_t> msg);
+  void stop_hours_();
+  void start_readings_();
+  void stop_readings_();
+  void schedule_read_(uint16_t cmd, uint32_t delay_ms);
+  void receive_readings_(std::span<const uint8_t> msg);
+#endif
 
   StaticRingBuffer<Query, QUERY_QUEUE_SIZE> query_queue_;
   MessageAssembler assembler_;

@@ -21,7 +21,7 @@ static constexpr std::array<ClimateMode, 5> DEVICE_MODES{CLIMATE_MODE_FAN_ONLY, 
 static constexpr uint8_t DEVICE_MODE_HEAT = 4;
 // Publishes the parsed state when the poll's last reply, SENSOR_INFORMATION, does not arrive
 static constexpr uint32_t PUBLISH_DELAY_MS = 800;
-#ifdef USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS
+#if defined(USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS) && !defined(USE_DAIKIN_MADOKA_EXTENDED)
 static constexpr uint32_t SETPOINT_EXPIRY_MS = 45000;
 #endif
 
@@ -139,6 +139,9 @@ void DaikinMadoka::control(const ClimateCall &call) {
 void DaikinMadoka::set_profile_(const SetpointConfig &profile) {
   const bool changed = !(this->setpoints_ == profile);
   this->setpoints_ = profile;
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  publish_text(this->temperature_profile_text_sensor_, profile.description());
+#endif
   if (!changed) {
     return;
   }
@@ -225,6 +228,12 @@ void DaikinMadoka::gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_c
 
 void DaikinMadoka::clear_link_state_() {
   this->link_active_ = false;
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+  if (this->controller_connected_binary_sensor_) {
+    this->controller_connected_binary_sensor_->publish_state(false);
+  }
+  this->stop_readings_();
+#endif
 #ifdef USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS
   this->cancel_timeout(SETPOINT_TIMEOUT_ID);
   this->set_profile_({});
@@ -296,6 +305,12 @@ void DaikinMadoka::gattc_event_handler(esp_gattc_cb_event_t event, esp_gatt_if_t
       this->node_state = espbt::ClientState::ESTABLISHED;
       this->status_clear_warning();
       this->link_active_ = true;
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+      if (this->controller_connected_binary_sensor_) {
+        this->controller_connected_binary_sensor_->publish_state(true);
+      }
+      this->start_readings_();
+#endif
       this->update();
       break;
     }
@@ -329,6 +344,9 @@ void DaikinMadoka::process_incoming_chunk_(std::span<const uint8_t> chunk) {
   switch (this->assembler_.feed(chunk)) {
     case ChunkResult::CHUNK_RESULT_COMPLETE:
       this->parse_cb_(this->assembler_.message());
+#ifdef USE_DAIKIN_MADOKA_EXTENDED
+      this->receive_readings_(this->assembler_.message());
+#endif
       break;
     case ChunkResult::CHUNK_RESULT_INVALID_LENGTH:
       ESP_LOGW(TAG, "Chunk discarded: invalid length");
@@ -509,7 +527,9 @@ void DaikinMadoka::parse_cb_(std::span<const uint8_t> msg) {
       if (this->adaptive_setpoints_) {
         this->set_profile_(SetpointConfig::from_reply(msg, this->heat_, this->cool_));
         this->refresh_climate_targets_();
+#ifndef USE_DAIKIN_MADOKA_EXTENDED
         this->set_timeout(SETPOINT_TIMEOUT_ID, SETPOINT_EXPIRY_MS, [this]() { this->clear_setpoints_(); });
+#endif
       } else
 #endif
       {

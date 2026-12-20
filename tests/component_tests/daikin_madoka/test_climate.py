@@ -17,15 +17,21 @@ from tests.component_tests.types import SetCoreConfigCallable
 BASE = {"name": "Madoka", "ble_client_id": "controller"}
 
 
+def _entities(*keys: str) -> ConfigType:
+    return {key: {"name": key.replace("_", " ")} for key in keys}
+
+
 @pytest.mark.parametrize(
-    ("options", "adaptive"),
+    ("options", "adaptive", "extended"),
     [
-        ({"update_interval": "never"}, False),
-        ({"adaptive_setpoints": True, "update_interval": "44999ms"}, True),
+        ({"update_interval": "never"}, False, False),
+        ({"adaptive_setpoints": True, "update_interval": "44999ms"}, True, False),
+        ({"readings": _entities("power")}, False, True),
+        ({"readings": _entities("temperature_profile")}, True, True),
     ],
 )
-def test_optional_features(options: ConfigType, adaptive: bool) -> None:
-    """A legacy configuration must not enable the adaptive parser."""
+def test_optional_features(options: ConfigType, adaptive: bool, extended: bool) -> None:
+    """Sharing the parser with extra readings must not change legacy climate behavior."""
     cfg = validate_config(
         {
             "esphome": {"name": "test-madoka"},
@@ -41,14 +47,22 @@ def test_optional_features(options: ConfigType, adaptive: bool) -> None:
     CORE.config = cfg
     generate_cpp_contents(cfg)
     defines = {define.name for define in CORE.defines}
-    assert ("USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS" in defines) == adaptive
+    assert ("USE_DAIKIN_MADOKA_EXTENDED" in defines) == extended
+    assert ("USE_DAIKIN_MADOKA_ADAPTIVE_SETPOINTS" in defines) == (adaptive or extended)
     assert ("->enable_adaptive_setpoints();" in CORE.cpp_main_section) == adaptive
+    assert ("->enable_readings();" in CORE.cpp_main_section) == ("readings" in options)
 
 
-@pytest.mark.parametrize("interval", ["45s", "60s", "never"])
-def test_profile_must_be_refreshed_before_expiry(interval: str) -> None:
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"adaptive_setpoints": True, "update_interval": "45s"},
+        {"readings": _entities("temperature_profile"), "update_interval": "60s"},
+    ],
+)
+def test_profile_must_be_refreshed_before_expiry(options: ConfigType) -> None:
     with pytest.raises(cv.Invalid, match="update_interval"):
-        CONFIG_SCHEMA({**BASE, "adaptive_setpoints": True, "update_interval": interval})
+        CONFIG_SCHEMA({**BASE, **options})
 
 
 def test_pairing_requires_numeric_comparison(
